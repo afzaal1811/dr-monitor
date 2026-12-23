@@ -1,5 +1,8 @@
 import datetime as dt
 import os
+import time
+import random
+import requests
 import gspread
 from google.oauth2.service_account import Credentials
 
@@ -24,11 +27,39 @@ for r in rows[1:]:
         except ValueError:
             pass
 
+API_URL = "https://getmelinks.com/api/dr-check"
+HEADERS = {
+    "Content-Type": "application/json",
+    "Accept": "application/json, text/plain, */*",
+    "Origin": "https://getmelinks.com",
+    "Referer": "https://getmelinks.com/dr4-checker/",
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/131.0.0.0 Safari/537.36"
+    ),
+}
+
 
 def fetch_dr_dr4(domain: str):
-    # Pehla test run Sheet connection check ke liye hai;
-    # baad mein getmelinks.com/dr4-checker/ ka parser yahan add hoga.
-    return None, None, "PENDING_CHECKER"
+    try:
+        resp = requests.post(API_URL, json={"domain": domain}, headers=HEADERS, timeout=25)
+        if resp.status_code != 200:
+            return None, None, f"HTTP_{resp.status_code}"
+
+        data = resp.json()
+        dr3 = data.get("dr3")
+        dr4 = data.get("dr4")
+        if dr3 is None and dr4 is None:
+            return None, None, "EMPTY_RESPONSE"
+
+        return (
+            float(dr3) if dr3 is not None else None,
+            float(dr4) if dr4 is not None else None,
+            "OK",
+        )
+    except Exception as exc:
+        return None, None, f"ERROR: {type(exc).__name__}"
 
 
 for site in sites_ws.get_all_records():
@@ -55,3 +86,5 @@ for site in sites_ws.get_all_records():
 
     if dr is not None:
         last_dr[domain] = (dr, dr4)
+
+    time.sleep(random.uniform(1.5, 3.5))
