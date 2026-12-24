@@ -1,13 +1,24 @@
 import datetime as dt
+import json
 import os
-import time
 import random
-import requests
+import time
 import gspread
+import requests
 from google.oauth2.service_account import Credentials
 
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
-creds = Credentials.from_service_account_file("service_account.json", scopes=SCOPES)
+
+
+def load_credentials() -> Credentials:
+    raw_json = os.environ.get("GCP_SA_JSON", "").strip()
+    if raw_json:
+        info = json.loads(raw_json)
+        return Credentials.from_service_account_info(info, scopes=SCOPES)
+    return Credentials.from_service_account_file("service_account.json", scopes=SCOPES)
+
+
+creds = load_credentials()
 sheet = gspread.authorize(creds).open_by_key(os.environ["SHEET_ID"])
 
 sites_ws = sheet.worksheet("Sites")
@@ -15,7 +26,7 @@ hist_ws = sheet.worksheet("DR_History")
 
 today = dt.date.today().isoformat()
 rows = hist_ws.get_all_values()
-seen_today = {(r[1], r[0]) for r in rows[1:] if len(r) >= 2}
+seen_today = {(r[1], r[0]) for r in rows[1:] if len(r) >= 2 and r[6] == "OK"}
 
 last_dr = {}
 for r in rows[1:]:
@@ -42,24 +53,32 @@ HEADERS = {
 
 
 def fetch_dr_dr4(domain: str):
-    try:
-        resp = requests.post(API_URL, json={"domain": domain}, headers=HEADERS, timeout=25)
-        if resp.status_code != 200:
-            return None, None, f"HTTP_{resp.status_code}"
+    for attempt in range(3):
+        try:
+            resp = requests.post(
+                API_URL, json={"domain": domain}, headers=HEADERS, timeout=25
+            )
+            if resp.status_code == 429:
+                time.sleep(60 * (attempt + 1))
+                continue
+            if resp.status_code != 200:
+                return None, None, f"HTTP_{resp.status_code}"
 
-        data = resp.json()
-        dr3 = data.get("dr3")
-        dr4 = data.get("dr4")
-        if dr3 is None and dr4 is None:
-            return None, None, "EMPTY_RESPONSE"
+            data = resp.json()
+            dr3 = data.get("dr3")
+            dr4 = data.get("dr4")
+            if dr3 is None and dr4 is None:
+                return None, None, "EMPTY_RESPONSE"
 
-        return (
-            float(dr3) if dr3 is not None else None,
-            float(dr4) if dr4 is not None else None,
-            "OK",
-        )
-    except Exception as exc:
-        return None, None, f"ERROR: {type(exc).__name__}"
+            return (
+                float(dr3) if dr3 is not None else None,
+                float(dr4) if dr4 is not None else None,
+                "OK",
+            )
+        except Exception as exc:
+            return None, None, f"ERROR: {type(exc).__name__}"
+
+    return None, None, "HTTP_429"
 
 
 for site in sites_ws.get_all_records():
@@ -87,4 +106,4 @@ for site in sites_ws.get_all_records():
     if dr is not None:
         last_dr[domain] = (dr, dr4)
 
-    time.sleep(random.uniform(1.5, 3.5))
+    time.sleep(random.uniform(6.0, 12.0))
